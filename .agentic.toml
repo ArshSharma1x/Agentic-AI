@@ -1,0 +1,4 @@
+# The gate's policy for this repo's own pull requests.
+# The suite starts sandboxes inside the gate's sandbox, which makes it slow there (about 5.5 minutes on a laptop).
+network = "loopback"  # test_server.py runs the web app on localhost
+timeout = 900
