@@ -30,6 +30,9 @@ class WorkspaceError(ToolError):
     """An anticipated failure. As a ToolError, its message reaches the calling agent."""
 
 
+ACCEPTANCE_RECORD = "squad-acceptance"
+
+
 class Workspace:
     def __init__(self, root: Path) -> None:
         self.root = root.resolve()
@@ -128,6 +131,17 @@ class Workspace:
             raise WorkspaceError(f"{rel} controls how tests or CI run; agents may not create or change it")
         if is_protected(rel) and norm(rel) in self._baseline_protected():
             raise WorkspaceError(f"{rel} is an existing test and is read-only. Add new tests in a new file instead.")
+        if norm(rel) in {norm(a) for a in self.acceptance_paths()}:
+            raise WorkspaceError(f"{rel} is an acceptance test written for this request and is read-only. Make it pass.")
+
+    def protect_acceptance(self, paths: list[str]) -> None:
+        """Record the acceptance tests so the workspace server refuses edits to them (the gate checks them too)."""
+        record = self.root / ".git" / ACCEPTANCE_RECORD
+        record.write_text("\n".join(sorted({*self.acceptance_paths(), *paths})) + "\n")
+
+    def acceptance_paths(self) -> list[str]:
+        record = self.root / ".git" / ACCEPTANCE_RECORD
+        return [l for l in record.read_text().splitlines() if l] if record.is_file() else []
 
     def write_file(self, path: str, content: str) -> str:
         target = self._resolve(path)

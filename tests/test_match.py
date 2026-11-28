@@ -59,7 +59,7 @@ def tracker(tmp_path, monkeypatch):
 def test_payments_feature_is_rejected_by_security_then_fixed(tmp_path):
     result = play("PAY-482", tmp_path)
     assert result.success and result.attempts == 2 and result.commit
-    assert result.squad == ["RADAR", "ATLAS", "FORGE", "WARDEN", "AEGIS"]
+    assert result.squad == ["RADAR", "ATLAS", "RIVET", "FORGE", "WARDEN", "AEGIS"]
 
     events = events_of(result, tmp_path)
     verdicts = [e for e in events if e["type"] == "verdict"]
@@ -72,7 +72,7 @@ def test_payments_feature_is_rejected_by_security_then_fixed(tmp_path):
 def test_small_bug_runs_a_minimal_squad_with_no_retry(tmp_path):
     result = play("BUG-101", tmp_path)
     assert result.success and result.attempts == 1
-    assert result.squad == ["RADAR", "FORGE", "WARDEN"]
+    assert result.squad == ["RADAR", "RIVET", "FORGE", "WARDEN"]
 
 
 def test_giving_up_after_max_retries_does_not_commit(tmp_path):

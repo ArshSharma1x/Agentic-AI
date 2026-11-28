@@ -30,6 +30,7 @@ CONTEXT_TURNS = 4
 JOBS = {
     "RADAR": "answers questions and gathers context (read-only)",
     "ATLAS": "plans the work and writes acceptance criteria",
+    "RIVET": "writes acceptance tests from the request before any code (read-only)",
     "FORGE": "writes and changes the code",
     "WARDEN": "runs the tests and checks the work meets the criteria",
     "AEGIS": "reviews for security problems",

@@ -39,6 +39,17 @@ def build_prompt(agent: str, ticket: Ticket, board: dict, attempt: int, feedback
             "Write the acceptance criteria and implementation steps, then call submit_plan."
         )
 
+    if agent == "RIVET":
+        parts = [header]
+        if intel:
+            parts.append(_untrusted(intel) + "\n")
+        if plan and plan.get("criteria"):
+            parts.append(f"Acceptance criteria:\n{_bullets(plan['criteria'])}\n")
+        if feedback:
+            parts.append(f"Your last tests were not usable:\n{_bullets(feedback)}\n")
+        parts.append("Read the code you need, then hand in the acceptance tests with submit_tests.")
+        return "\n".join(parts)
+
     if agent == "FORGE":
         parts = [header]
         if intel:
@@ -47,6 +58,13 @@ def build_prompt(agent: str, ticket: Ticket, board: dict, attempt: int, feedback
             parts.append(f"Acceptance criteria:\n{_bullets(plan['criteria'])}\n")
             if plan.get("steps"):
                 parts.append(f"Plan:\n{_bullets(plan['steps'])}\n")
+        if tests := board.get("tests"):
+            parts.append(
+                "Acceptance tests, written from the request before any code by RIVET. They are already in the workspace and "
+                "read-only, and the gate runs them: every one must pass. Make the behaviour right; never special-case their "
+                "inputs. If one contradicts the request, do not work around it: say so in your summary.\n"
+                + "\n".join(f"--- {f['path']}\n{f['content']}" for f in tests["files"]) + "\n"
+            )
         if feedback:
             parts.append(f"Attempt {attempt}. The Sentinels rejected your last attempt:\n{_bullets(feedback)}\n")
         parts.append("Implement the change, run the tests, then call submit_work.")

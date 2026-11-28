@@ -103,6 +103,7 @@ class Match:
         await host.connect("workspace", workspace_server(workspace_dir))
         # The project's policy, as it stood before any agent touched the copy.
         policy = parse(Workspace(workspace_dir).baseline_file(POLICY_FILE), f"{POLICY_FILE} in {(self.project or workspace_dir).name}")
+        self.policy = policy
         self.gate = Gate(workspace_dir, hidden_tests=self.hidden_tests, policy=policy)
         self.workspace_dir = workspace_dir
 
@@ -189,6 +190,12 @@ class Match:
         if "FORGE" not in squad:
             return await self._without_forge(ticket, squad, reviewers, host, board, trace)
 
+        if "RIVET" in squad:
+            if not await self._gate(trace, "Start the test-writing phase?", phase=True):
+                return 0, False, "stopped before tests"
+            trace.emit("phase", name="tests")
+            await self._acceptance(ticket, board, host, trace)
+
         feedback: list[str] = []
         for attempt in range(1, self.max_retries + 2):
             if not await self._gate(trace, f"Start execute attempt {attempt}?", phase=True):
@@ -199,6 +206,7 @@ class Match:
             # The gate always runs after FORGE, whatever the squad: nothing ships on the author's word.
             trace.emit("phase", name="verify", attempt=attempt)
             report = await self._run_gate(trace)
+            self._restore_acceptance()  # an author that edited them starts the next attempt from the originals
             feedback = [f"WARDEN: {i}" for i in report.issues]
             if not feedback and reviewers:
                 feedback = await self._review(reviewers, ticket, board, host, trace, attempt)
@@ -213,6 +221,77 @@ class Match:
                 changed = [f"{status} {path}" for status, path in Workspace(self.workspace_dir).changes()]
                 feedback = [*feedback, f"Files changed so far in the working copy: {', '.join(changed) or 'none'}"]
         return self.max_retries + 1, False, f"verification still failing after {self.max_retries + 1} attempts"
+
+    async def _acceptance(self, ticket, board, host, trace) -> None:
+        """RIVET writes tests from the request before any code exists. At least one must fail on the code as it is now,
+        or none of them shows the change works; tests that already pass are kept as regression checks. One retry, then
+        whatever is usable is kept."""
+        feedback: list[str] = []
+        files: dict[str, str] = {}
+        for attempt in (1, 2):
+            run = await self._agent("RIVET", ticket, board, host, trace, "tests", attempt, feedback)
+            files, feedback = self._usable_tests(run.deliverable.get("files", []))
+            if not files:
+                if not feedback:  # nothing handed in on purpose: the request changes no behaviour
+                    trace.emit("acceptance", files=[], failing_before=[], passing_before=[], notes=run.deliverable.get("notes", ""))
+                    return
+                if attempt == 1:
+                    trace.emit("acceptance_retry", issues=feedback)
+                continue
+            gate = Gate(self.workspace_dir, hidden_tests=self.hidden_tests, policy=self.policy, acceptance=files)
+            before = await asyncio.to_thread(gate.acceptance_before)
+            ids = gate.acceptance_ids(before)
+            passing = sorted(t for t in ids if before.outcomes[t] == "passed")
+            if ids and len(passing) == len(ids) and attempt == 1:
+                feedback = [f"every test already passes on the unchanged code, so none of them tests the change: {', '.join(passing[:8])}"]
+                trace.emit("acceptance_retry", issues=feedback)
+                continue
+            if not ids and attempt == 1:  # nothing was collected: a broken file, not a missing feature
+                feedback = [f"no test could be collected from {', '.join(files)}; check the imports and names against the code"]
+                trace.emit("acceptance_retry", issues=feedback)
+                continue
+            break
+        if not files:
+            trace.emit("acceptance", files=[], failing_before=[], passing_before=[], notes="; ".join(feedback))
+            return
+        for rel, content in files.items():
+            (self.workspace_dir / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.workspace_dir / rel).write_text(content)
+        Workspace(self.workspace_dir).protect_acceptance(list(files))
+        self.gate = gate  # its baseline run, acceptance tests included, is reused by every attempt
+        board.write("tests", {"files": [{"path": r, "content": c} for r, c in files.items()], "notes": run.deliverable.get("notes", "")}, "RIVET")
+        trace.emit("acceptance", files=sorted(files), failing_before=sorted(set(ids) - set(passing)), passing_before=passing,
+                   notes=run.deliverable.get("notes", ""))
+
+    def _usable_tests(self, handed_in: list[dict]) -> tuple[dict[str, str], list[str]]:
+        """New pytest files inside the project that compile and touch nothing that configures how tests run."""
+        from .gate import is_test_config, is_test_file
+
+        files, problems = {}, []
+        for f in handed_in:
+            rel, content = str(f.get("path", "")).strip().removeprefix("./"), str(f.get("content", ""))
+            target = (self.workspace_dir / rel).resolve()
+            if not rel or self.workspace_dir.resolve() not in target.parents or ".git" in Path(rel).parts:
+                problems.append(f"{rel or '(no path)'}: must be a path inside the project")
+            elif not is_test_file(rel) or is_test_config(rel):
+                problems.append(f"{rel}: must be a pytest file named test_*.py (no conftest or config)")
+            elif target.exists():
+                problems.append(f"{rel}: already exists; acceptance tests go in new files")
+            else:
+                try:
+                    compile(content, rel, "exec")
+                except (SyntaxError, ValueError) as err:
+                    problems.append(f"{rel}: does not compile ({err})")
+                    continue
+                files[rel] = content
+        return files, problems
+
+    def _restore_acceptance(self) -> None:
+        for rel, content in self.gate.acceptance.items():
+            path = self.workspace_dir / rel
+            if not path.is_file() or path.read_text(errors="replace") != content:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content)
 
     async def _run_gate(self, trace) -> GateReport:
         report = await asyncio.to_thread(self.gate.run)

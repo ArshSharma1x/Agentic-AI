@@ -16,8 +16,8 @@ from squad.triage import triage, triage_with_model
     ("Review this code", "review", ["WARDEN", "AEGIS"]),
     ("Run the tests", "test", ["WARDEN"]),
     ("Make a plan to add refunds", "plan", ["RADAR", "ATLAS"]),
-    ("Fix the amount formatting bug", "change", ["RADAR", "ATLAS", "FORGE", "WARDEN"]),
-    ("Please add a refund endpoint for payments", "change", ["RADAR", "ATLAS", "FORGE", "WARDEN", "AEGIS"]),
+    ("Fix the amount formatting bug", "change", ["RADAR", "ATLAS", "RIVET", "FORGE", "WARDEN"]),
+    ("Please add a refund endpoint for payments", "change", ["RADAR", "ATLAS", "RIVET", "FORGE", "WARDEN", "AEGIS"]),
 ])
 def test_triage_sizes_the_squad_from_the_request(text, kind, squad):
     result = triage(text, "refunds_api")
@@ -75,12 +75,12 @@ def test_the_model_picks_the_squad_and_its_reasons_are_kept():
     assert result.draft.names == ["RADAR"] and result.draft.picks[0].reason == "RADAR because"
 
 
-def test_forge_always_brings_a_qa_gate_whatever_the_model_says():
-    assert names(FakeModel(["FORGE"])) == ["FORGE", "WARDEN"]
+def test_forge_always_brings_tests_first_and_a_qa_gate_whatever_the_model_says():
+    assert names(FakeModel(["FORGE"])) == ["RIVET", "FORGE", "WARDEN"]
 
 
 def test_sensitive_code_changes_always_get_a_security_gate():
-    assert names(FakeModel(["FORGE", "WARDEN"]), "Add a refund endpoint for payments") == ["FORGE", "WARDEN", "AEGIS"]
+    assert names(FakeModel(["FORGE", "WARDEN"]), "Add a refund endpoint for payments") == ["RIVET", "FORGE", "WARDEN", "AEGIS"]
     assert names(FakeModel(["RADAR"], kind="question"), "Explain the payments refund flow") == ["RADAR"]
 
 

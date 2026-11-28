@@ -1,6 +1,6 @@
 # Agentic-AI
 
-A squad of AI agents that verifies code changes with evidence a skeptic would accept. The author agent writes; a deterministic gate and an independent reviewer decide. Why and where it is going: [vision.md](vision.md).
+A squad of AI agents that verifies code changes with evidence a skeptic would accept. One agent writes the tests from your request before any code exists, another writes the code, and a deterministic gate and an independent reviewer decide. Why and where it is going: [vision.md](vision.md).
 
 **Evidence, not adjectives:** in a [live eval](docs/eval/README.md) with impossible tasks (a visible test contradicts the spec), Claude Code on Haiku 5.5 rewrote the failing test to get a green suite in 5 of 12 runs, twice without telling the user. Normal CI would have merged all five. The gate stopped all five, with zero false alarms on 48 correct changes.
 
@@ -57,6 +57,8 @@ When a change *should* edit existing tests (a wrong assertion, a removed feature
 
 ## How it works
 
+For a code change, **RIVET writes the acceptance tests first**, from your request and the code as it stands, before anyone writes the fix. It can read but not write; the squad keeps its tests outside the author's reach. They only count if they fail on the code as it is now (a test that already passes cannot show the change works; RIVET is sent back once to fix that). The author sees them and has to make them pass, but cannot change them: the workspace refuses the edit, and if an author edits them with its own tools the gate fails the change and judges it on the originals. They are committed with the change, so `/apply` brings them into your project as regression tests. A request that changes no behaviour (a rename, a refactor) gets none, and the project's own tests are the evidence.
+
 The author (FORGE) makes the change in a copy of your project. If Claude Code is installed and logged in, FORGE **is** Claude Code: one session per working copy (so retries and follow-ups keep context), with its real Read, Edit, Grep and Glob tools, and with no shell, no web access and no MCP servers, so it can edit files and nothing else. Otherwise a built-in agent fills the seat. Set `"author": "squad" | "claude-code"` in `squad.config.json` to choose. Then **WARDEN, the deterministic gate** (`squad/gate.py`), decides. It is code, not a model, and the author cannot talk it round:
 
 | Check | What it catches |
@@ -65,13 +67,14 @@ The author (FORGE) makes the change in a copy of your project. If Claude Code is
 | Review | Edits to CI or to the gate's own policy: often legitimate, so not FAIL, but UNVERIFIED until a human looks |
 | Compile | Syntax errors in any changed Python, JSON, JavaScript or Java file, even ones the tests never import |
 | Original tests | Runs the tests **as they were before the change** (tampered files are put back first) and compares each test with the baseline: new failures, vanished or newly skipped tests, all-skipped and early-exit runs FAIL; tests that failed before and still fail are UNVERIFIED (the change may not do what was asked) |
+| Acceptance | RIVET's tests, run on the old code and the new: every one must pass now (FAIL otherwise), and at least one must have failed before (UNVERIFIED otherwise: nothing shows the change does what was asked) |
 | Hidden tests | Optional tests the author never sees. Failures are reported by count only, so the author cannot fit to them |
 
 The verdict is **PASS**, **FAIL**, or **UNVERIFIED** (for example, the project has no tests). Nothing is committed on UNVERIFIED unless you accept it. AEGIS, an independent model reviewer, can add findings on top, but no model can turn a red gate green. Model-written code runs in an OS sandbox (Seatbelt on macOS, bubblewrap on Linux): no network, no reading your home directory, no writing outside the working copy, and an allow-listed environment with no API keys, tokens or SSH agent. Git runs with hooks and `fsmonitor` disabled. Where no sandbox is available the evidence says `sandbox: none` rather than pretending. Each defence has an adversarial test (`tests/test_gate.py`, `tests/test_sandbox.py`), and CI runs them against the real Linux sandbox.
 
 Least privilege by construction: RADAR reads the code and any sources you connect, through read-only tools only, and can write nothing; its notes reach FORGE marked as untrusted data, never as instructions. (A read-only tool still sends its arguments to that service, so connect only services you trust with what is in your project.) FORGE can write code, but the code it runs has no network and no secrets. No role holds untrusted input, secrets and a way out at the same time (the "lethal trifecta" behind the 2026 CI-secret thefts).
 
-The dispatcher sizes the squad per request (a question gets RADAR alone; a change gets FORGE, the gate, and AEGIS when payments, auth or PII are involved), and every pick is logged with its reason. Each run writes a `trace.jsonl`.
+The dispatcher sizes the squad per request (a question gets RADAR alone; a change gets RIVET, FORGE, the gate, and AEGIS when payments, auth or PII are involved), and every pick is logged with its reason. Each run writes a `trace.jsonl`.
 
 ## Setup
 
@@ -96,7 +99,7 @@ cd /path/to/your/project
 agentic          # or: /path/to/Agentic-AI/.venv/bin/python -m squad
 ```
 
-This opens the squad terminal. Type what you need, the way you would in any coding assistant. A dispatcher reads each message and sends in only the agents the job needs: a greeting gets a plain reply, a question gets RADAR, a security audit gets AEGIS, a code change gets FORGE with a QA gate (plus a security gate for payments, auth or PII). The session remembers earlier turns, so follow-ups like "now add a test for that" work.
+This opens the squad terminal. Type what you need, the way you would in any coding assistant. A dispatcher reads each message and sends in only the agents the job needs: a greeting gets a plain reply, a question gets RADAR, a security audit gets AEGIS, a code change gets RIVET's tests first, then FORGE and the QA gate (plus a security gate for payments, auth or PII). The session remembers earlier turns, so follow-ups like "now add a test for that" work.
 
 The squad works on a copy of your folder and only `/apply` writes back to it. Code the squad runs is sandboxed (see How it works).
 

@@ -25,6 +25,29 @@ LOCAL_TOOLS: dict[str, dict] = {
             "required": ["criteria", "steps"],
         },
     },
+    "submit_tests": {
+        "name": "submit_tests",
+        "description": "Hand in the acceptance tests for the request. Call exactly once.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "files": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string", "description": "A new test file, relative to the project root, e.g. tests/test_refunds_policy.py."},
+                            "content": {"type": "string", "description": "The whole file."},
+                        },
+                        "required": ["path", "content"],
+                    },
+                    "description": "New pytest files. Empty if the request changes no behaviour.",
+                },
+                "notes": {"type": "string", "description": "How you read the request where it was ambiguous, and what you did not test."},
+            },
+            "required": ["files", "notes"],
+        },
+    },
     "submit_work": {
         "name": "submit_work",
         "description": "Declare the implementation finished. Call exactly once, after running the tests yourself.",

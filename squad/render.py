@@ -34,6 +34,15 @@ def render(event: dict) -> str | None:
             return f"{t} {BOLD}SOURCE{RESET} {event['server']} {RED}did not start{RESET} {DIM}{_short(event['detail'])}{RESET}"
         withheld = f", {event['withheld']} withheld (not marked read-only)" if event["withheld"] else ""
         return f"{t} {BOLD}SOURCE{RESET} {event['server']} {DIM}{len(event['tools'])} tool(s) for RADAR{withheld}{RESET}"
+    if kind == "acceptance":
+        if not event["files"]:
+            return f"{t} {_who('RIVET')} no acceptance tests {DIM}{_short(event['notes'] or 'none were usable')}{RESET}"
+        before = f"{len(event['failing_before'])} fail on the old code"
+        if event["passing_before"]:
+            before += f", {YELLOW}{len(event['passing_before'])} already pass{RESET}{DIM}"
+        return f"{t} {_who('RIVET')} acceptance tests {', '.join(event['files'])} {DIM}({before}){RESET}"
+    if kind == "acceptance_retry":
+        return f"{t} {_who('RIVET')} {YELLOW}sent back{RESET} {DIM}{_short('; '.join(event['issues']), 140)}{RESET}"
     if kind == "phase":
         attempt = f" (attempt {event['attempt']})" if "attempt" in event else ""
         return f"\n{BOLD}== {event['name'].upper()}{attempt} =={RESET}"
