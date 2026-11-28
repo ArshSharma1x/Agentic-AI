@@ -2,7 +2,6 @@
 
 import asyncio
 import dataclasses
-import json
 import os
 import shutil
 import sys
@@ -12,16 +11,16 @@ from pathlib import Path
 
 from mcp import StdioServerParameters
 
-from .agents import ROSTER
+from .agents import RADAR, ROSTER
 from .blackboard import Blackboard
 from .config import config_path, load_config
 from .draft import Draft, Pick, draft
 from .gate import FAIL, PASS, UNVERIFIED, Gate, GateReport
 from .policy import POLICY_FILE, parse
 from .llm import LLM
-from .mcp_host import MCPHost
-from .models import AgentRun, MatchResult, Ticket
-from .paths import RUNS_DIR, SANDBOX_DIR
+from .mcp_host import NAMESPACE_SEP, MCPHost
+from .models import Ability, AgentRun, AgentSpec, MatchResult, Ticket
+from .paths import RUNS_DIR
 from .prompts import build_prompt
 from .authors import AuthorError
 from .runner import AgentError, run_agent
@@ -32,42 +31,48 @@ AUTONOMY_LEVELS = ("manual", "semi", "full")
 Approver = Callable[[str], Awaitable[bool]]
 
 
-def server_params(name: str, **env: str) -> StdioServerParameters:
-    """The built-in stand-in server unless squad.config.json points this name at another MCP server."""
-    custom = load_config().mcp_servers.get(name)
-    if custom:
-        command = custom["command"]
+def workspace_server(path: Path) -> StdioServerParameters:
+    """The squad's own server for the working copy. It cannot be replaced from the config."""
+    return StdioServerParameters(command=sys.executable, args=["-m", "squad.servers.workspace"], env={**os.environ, "SQUAD_WORKSPACE": str(path)})
+
+
+def your_servers() -> dict[str, tuple[StdioServerParameters, list[str] | None]]:
+    """The MCP servers in squad.config.json, each with its tool allow-list (None: only its read-only tools)."""
+    servers = {}
+    for name, spec in load_config().mcp_servers.items():
+        command = spec["command"]
         if "/" in command and not Path(command).is_absolute():
             command = str(config_path().parent / command)  # relative to the config file, not to where you ran `squad`
-        return StdioServerParameters(
-            command=command, args=list(custom.get("args", [])),
-            env={**os.environ, **custom.get("env", {}), **env},
-        )
-    return StdioServerParameters(command=sys.executable, args=["-m", f"squad.servers.{name}"], env={**os.environ, **env})
+        params = StdioServerParameters(command=command, args=list(spec.get("args", [])), env={**os.environ, **spec.get("env", {})})
+        servers[name] = (params, spec.get("tools"))
+    return servers
 
 
 class Match:
     """Autonomy decides when a human is asked: manual before every phase, semi before the commit, full never."""
 
     def __init__(
-        self, ticket_id: str, *, llm: LLM, autonomy: str = "semi", approve: Approver | None = None,
+        self, ticket: Ticket, *, llm: LLM, autonomy: str = "semi", approve: Approver | None = None,
         runs_dir: Path = RUNS_DIR, max_retries: int = 2, listeners=(),
-        ticket: Ticket | None = None, project: Path | None = None, squad_draft: Draft | None = None,
+        project: Path | None = None, squad_draft: Draft | None = None,
         workspace: Path | None = None, hidden_tests: Path | None = None, author=None,
     ) -> None:
         if autonomy not in AUTONOMY_LEVELS:
             raise ValueError(f"autonomy must be one of {AUTONOMY_LEVELS}")
-        self.ticket_id, self.llm, self.autonomy = ticket_id, llm, autonomy
+        if project is None and workspace is None:
+            raise ValueError("a match needs a project folder to copy or an existing workspace")
+        self.ticket, self.llm, self.autonomy = ticket, llm, autonomy
         self.approve, self.runs_dir, self.max_retries = approve, runs_dir, max_retries
         self.listeners = list(listeners)
-        # An ad-hoc ticket, a project folder to work on, and a ready-made squad all skip the lookup/draft defaults.
-        self.ticket, self.project, self.squad_draft = ticket, project, squad_draft
+        self.project, self.squad_draft = project, squad_draft  # a ready-made squad skips the default draft
         self.workspace = workspace  # a session's long-lived working copy: created on first use, reused after
         self.hidden_tests = hidden_tests  # tests the author never sees; only the gate runs them
         self.author = author  # None: the built-in FORGE loop; otherwise e.g. ClaudeCodeAuthor
         self.answer = ""
         self.verdict: str | None = None  # the gate's verdict on the last attempt, when there was one
         self.runs: list[AgentRun] = []
+        self.specs: dict[str, AgentSpec] = {}  # per-match agents, e.g. RADAR with your MCP servers' tools
+        self.sources: list[str] = []  # your MCP servers that connected
 
     async def run(self) -> MatchResult:
         started = time.monotonic()
@@ -89,25 +94,15 @@ class Match:
         return run_dir
 
     async def _run(self, host: MCPHost, started: float) -> MatchResult:
-        await host.connect("confluence", server_params("confluence"))
-        if self.ticket:
-            ticket = self.ticket
-            run_dir = self._new_run_dir(ticket.id)
-            tickets_file = run_dir / "tickets.json"
-            tickets_file.write_text(json.dumps({ticket.id: dataclasses.asdict(ticket)}))
-            await host.connect("jira", server_params("jira", SQUAD_TICKETS=str(tickets_file)))
-        else:
-            await host.connect("jira", server_params("jira"))
-            ticket = Ticket.from_dict(json.loads(await host.call("jira__get_ticket", {"ticket_id": self.ticket_id})))
-            run_dir = self._new_run_dir(ticket.id)
-
+        ticket = self.ticket
+        run_dir = self._new_run_dir(ticket.id)
         workspace_dir = self.workspace or run_dir / "workspace"
         if not workspace_dir.exists():
-            copy_project(self.project or SANDBOX_DIR / ticket.sandbox, workspace_dir)
+            copy_project(self.project, workspace_dir)
             Workspace(workspace_dir).init_repo()
-        await host.connect("workspace", server_params("workspace", SQUAD_WORKSPACE=str(workspace_dir)))
+        await host.connect("workspace", workspace_server(workspace_dir))
         # The project's policy, as it stood before any agent touched the copy.
-        policy = parse(Workspace(workspace_dir).baseline_file(POLICY_FILE), f"{POLICY_FILE} in {ticket.sandbox}")
+        policy = parse(Workspace(workspace_dir).baseline_file(POLICY_FILE), f"{POLICY_FILE} in {(self.project or workspace_dir).name}")
         self.gate = Gate(workspace_dir, hidden_tests=self.hidden_tests, policy=policy)
         self.workspace_dir = workspace_dir
 
@@ -122,6 +117,8 @@ class Match:
             picks=[{"agent": p.agent, "reason": p.reason} for p in squad.picks],
             skipped=[{"agent": p.agent, "reason": p.reason} for p in squad.skipped],
         )
+        if "RADAR" in names:
+            await self._connect_sources(host, trace)
 
         board = Blackboard(trace)
         attempts, commit, success, reason = 0, None, False, ""
@@ -139,6 +136,24 @@ class Match:
             reason=reason, run_dir=str(run_dir), trace_path=str(trace.path), stats=stats, answer=self.answer,
             verdict=self.verdict,
         )
+
+    async def _connect_sources(self, host, trace) -> None:
+        """Your own MCP servers, for RADAR alone: it writes nothing, and its notes reach FORGE marked untrusted.
+        Only tools the server marks read-only are used, unless the config lists a server's tools explicitly."""
+        extra: list[str] = []
+        for name, (params, allow) in your_servers().items():
+            try:
+                tools = await host.connect(name, params)
+            except Exception as err:  # a broken server costs you that source, not the run
+                trace.emit("source", server=name, ok=False, detail=" ".join(str(err).split())[:200])
+                continue
+            chosen = host.read_only(tools) if allow is None else [t for t in tools if t.split(NAMESPACE_SEP, 1)[1] in allow]
+            trace.emit("source", server=name, ok=True, tools=chosen, withheld=len(tools) - len(chosen))
+            if chosen:
+                self.sources.append(name)
+                extra += chosen
+        if extra:
+            self.specs["RADAR"] = dataclasses.replace(RADAR, abilities=RADAR.abilities + tuple(Ability("", t, t) for t in extra))
 
     async def _commit(self, ticket, host, trace, reason) -> tuple[str | None, str]:
         """PASS commits on the usual approval. UNVERIFIED never commits on its own: a human must accept the risk."""
@@ -246,13 +261,13 @@ class Match:
 
     async def _agent(self, name, ticket, board, host, trace, phase, attempt, feedback) -> AgentRun:
         meta = {"ticket": ticket.id, "attempt": attempt, "phase": phase}
-        prompt = build_prompt(name, ticket, board.snapshot(), attempt, feedback)
+        prompt = build_prompt(name, ticket, board.snapshot(), attempt, feedback, sources=self.sources)
         if name == "FORGE" and self.author is not None:
             prompt = prompt.replace("Implement the change, run the tests, then call submit_work.", "Implement the change.")
             run = await self.author.write(self.workspace_dir, prompt, trace, meta)
             self.runs.append(run)
             return run
-        run = await run_agent(ROSTER[name], prompt, llm=self.llm, host=host, trace=trace, meta=meta)
+        run = await run_agent(self.specs.get(name) or ROSTER[name], prompt, llm=self.llm, host=host, trace=trace, meta=meta)
         self.runs.append(run)
         return run
 

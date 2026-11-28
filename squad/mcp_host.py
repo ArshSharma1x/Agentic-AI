@@ -35,6 +35,10 @@ class MCPHost:
             registered.append(qualified)
         return registered
 
+    def read_only(self, qualified: Iterable[str]) -> list[str]:
+        """The tools whose server declares them read-only (MCP's readOnlyHint). Anything unmarked may write."""
+        return [n for n in qualified if (a := getattr(self._tools[n][1], "annotations", None)) and a.read_only_hint]
+
     def tool_defs(self, allowed: Iterable[str]) -> list[dict]:
         """Tool definitions in the Anthropic tool-use format, limited to what an agent may use."""
         return [

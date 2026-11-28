@@ -1,4 +1,4 @@
-"""User configuration: the Anthropic key and the MCP servers, read from squad.config.json (never committed)."""
+"""User configuration: the Anthropic key and your own MCP servers, read from squad.config.json (never committed)."""
 
 import json
 import os
@@ -8,6 +8,7 @@ from pathlib import Path
 from .paths import ROOT
 
 PLACEHOLDER = "REPLACE_ME"
+RESERVED_SERVERS = {"workspace"}  # the squad's own server for the working copy
 
 
 class ConfigError(Exception):
@@ -39,9 +40,16 @@ def load_config(path: Path | None = None) -> Config:
     if not key or PLACEHOLDER in key:
         key = None
     servers = raw.get("mcpServers") or {}
+    # Older config templates copied in the bundled jira/confluence/workspace servers. Those are gone or built in.
+    servers = {n: s for n, s in servers.items() if not (isinstance(s, dict) and any(str(a).startswith("squad.servers.") for a in s.get("args", [])))}
     for name, spec in servers.items():
         if not isinstance(spec, dict) or "command" not in spec:
             raise ConfigError(f"{path}: mcpServers.{name} needs a \"command\"")
+        if name in RESERVED_SERVERS or "__" in name:
+            raise ConfigError(f"{path}: mcpServers.{name}: that name is reserved; pick another")
+        tools = spec.get("tools")
+        if tools is not None and not (isinstance(tools, list) and all(isinstance(t, str) for t in tools)):
+            raise ConfigError(f"{path}: mcpServers.{name}.tools must be a list of tool names")
     provider = raw.get("provider", "auto")
     if provider not in ("auto", "api", "claude-code"):
         raise ConfigError(f"{path}: provider must be auto, api or claude-code")

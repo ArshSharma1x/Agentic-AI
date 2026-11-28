@@ -29,6 +29,11 @@ def render(event: dict) -> str | None:
         lines += [f"  {_who(p['agent'])} {DIM}{p['reason']}{RESET}" for p in event["picks"]]
         lines += [f"  {DIM}{p['agent']:<7} benched: {p['reason']}{RESET}" for p in event["skipped"]]
         return "\n".join(lines)
+    if kind == "source":
+        if not event["ok"]:
+            return f"{t} {BOLD}SOURCE{RESET} {event['server']} {RED}did not start{RESET} {DIM}{_short(event['detail'])}{RESET}"
+        withheld = f", {event['withheld']} withheld (not marked read-only)" if event["withheld"] else ""
+        return f"{t} {BOLD}SOURCE{RESET} {event['server']} {DIM}{len(event['tools'])} tool(s) for RADAR{withheld}{RESET}"
     if kind == "phase":
         attempt = f" (attempt {event['attempt']})" if "attempt" in event else ""
         return f"\n{BOLD}== {event['name'].upper()}{attempt} =={RESET}"

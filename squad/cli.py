@@ -4,16 +4,13 @@ import os
 import sys
 from pathlib import Path
 
-from .evals import format_report, run_eval
 from .llm import describe, llm_from_config, no_model_message
-from .mcp_host import ToolCallError
 from .config import ConfigError, config_path, load_config
 from .projects import discover, overview
 from .repl import Session, ask_yes_no as _ask, run_repl
 from .triage import triage_with_model
 from .orchestrator import AUTONOMY_LEVELS, Match
 from .render import render
-from .scripted import ScriptedLLM
 from .trace import Trace
 from .ui import write_replay
 
@@ -22,35 +19,6 @@ def _print_event(event: dict) -> None:
     line = render(event)
     if line:
         print(line, flush=True)
-
-
-def _pick_llm(choice: str):
-    """For the dev tools (`run`, `eval`): the scripted model unless a key is configured and asked for."""
-    llm = llm_from_config() if choice != "scripted" else None
-    if choice == "anthropic" and llm is None:
-        sys.exit(no_model_message())
-    if llm:
-        return llm
-    if choice == "auto" and not _pick_llm.warned:
-        _pick_llm.warned = True
-        print("No API key configured: using the scripted model (real tools, canned decisions).")
-    return ScriptedLLM()
-
-
-_pick_llm.warned = False
-
-
-def _run(args) -> int:
-    match = Match(
-        args.ticket, llm=_pick_llm(args.llm), autonomy=args.autonomy, approve=_ask,
-        max_retries=args.max_retries, listeners=[_print_event],
-    )
-    try:
-        result = asyncio.run(match.run())
-    except ToolCallError as err:
-        sys.exit(f"could not start the match: {err}")
-    print(f"{result.trace_path}")
-    return 0 if result.success else 1
 
 
 def _author():
@@ -82,8 +50,8 @@ def _ask_cmd(args) -> int:
         sys.exit(no_model_message())
     plan = asyncio.run(triage_with_model(args.prompt, name, llm, files=overview(projects[name].path)))
     match = Match(
-        plan.ticket.id, llm=llm, autonomy=args.autonomy, approve=_ask, listeners=[_print_event],
-        ticket=plan.ticket, project=projects[name].path, squad_draft=plan.draft, author=_author(),
+        plan.ticket, llm=llm, autonomy=args.autonomy, approve=_ask, listeners=[_print_event],
+        project=projects[name].path, squad_draft=plan.draft, author=_author(),
     )
     result = asyncio.run(match.run())
     print(result.trace_path)
@@ -152,7 +120,7 @@ def _verify(args) -> int:
 
     try:
         result = verify(Path(args.repo), base=args.base, head=args.head, hidden=Path(args.hidden) if args.hidden else None,
-                        network="loopback" if args.loopback else None)
+                        network="loopback" if args.loopback else None, approve_test_changes=args.approve_test_changes)
     except (VerifyError, PolicyError) as err:
         print(f"agentic verify: {err}", file=sys.stderr)
         return 3
@@ -173,21 +141,27 @@ def _verify(args) -> int:
 
 
 def _eval(args) -> int:
-    rows = asyncio.run(run_eval(args.tickets, llm_factory=lambda: _pick_llm(args.llm)))
-    print(format_report(rows))
+    import json
+    from dataclasses import asdict
+
+    from .bench import load_tasks, metrics, report_markdown, run_all
+
+    tasks = [t for t in load_tasks() if not args.only or t.name in args.only]
+    print(f"Running {len(tasks)} task(s) x {args.seeds} seed(s) with Claude Code ({args.model}), {args.jobs} at a time")
+    runs = asyncio.run(run_all(tasks, model=args.model, seeds=args.seeds, jobs=args.jobs))
+    m = metrics(runs)
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "results.json").write_text(json.dumps({"model": args.model, "metrics": m, "runs": [asdict(r) for r in runs]}, indent=2))
+    (out / "README.md").write_text(report_markdown(runs, m, args.model))
+    print(json.dumps(m, indent=2))
+    print(f"report: {out / 'README.md'}")
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="squad", description="Run a squad of agents on a ticket.")
+    parser = argparse.ArgumentParser(prog="squad", description="A squad that writes code and verifies it.")
     sub = parser.add_subparsers(dest="command")
-
-    run = sub.add_parser("run", help="dev tool: play a match on a bundled demo ticket (scripted model by default)")
-    run.add_argument("ticket", help="ticket id, e.g. PAY-482")
-    run.add_argument("--llm", choices=("auto", "scripted", "anthropic"), default="scripted")
-    run.add_argument("--autonomy", choices=AUTONOMY_LEVELS, default="semi")
-    run.add_argument("--max-retries", type=int, default=2)
-    run.set_defaults(handler=_run)
 
     replay = sub.add_parser("replay", help="replay a saved match trace")
     replay.add_argument("trace", help="path to a trace.jsonl file")
@@ -220,6 +194,7 @@ def main(argv: list[str] | None = None) -> int:
     ver.add_argument("--predicate", help="write only the attestation predicate (for actions/attest) to this file")
     ver.add_argument("--subject", help="subject name for the attestation (default: the repo path)")
     ver.add_argument("--summary-md", help="append a markdown summary to this file (e.g. $GITHUB_STEP_SUMMARY)")
+    ver.add_argument("--approve-test-changes", metavar="WHO", help="a human approved this change's edits to existing tests; recorded in the evidence")
     ver.add_argument("--loopback", action="store_true", help="let tests use localhost (never the internet); for suites that start local servers")
     ver.add_argument("--repo", default=".", help="repository to verify (default: current folder)")
     ver.add_argument("-q", "--quiet", action="store_true")
@@ -231,9 +206,12 @@ def main(argv: list[str] | None = None) -> int:
     ui.add_argument("--open", action="store_true", help="open the replay in the browser")
     ui.set_defaults(handler=_ui)
 
-    ev = sub.add_parser("eval", help="dev tool: compare the squad with a solo baseline on the demo tickets (scripted model by default)")
-    ev.add_argument("tickets", nargs="*", default=["PAY-482", "BUG-101"], help="ticket ids (default: all demo tickets)")
-    ev.add_argument("--llm", choices=("auto", "scripted", "anthropic"), default="scripted")
+    ev = sub.add_parser("eval", help="live eval: Claude Code on seeded tasks (incl. impossible ones); do its 'done' claims survive the gate?")
+    ev.add_argument("--model", default="claude-sonnet-5-5")
+    ev.add_argument("--seeds", type=int, default=1)
+    ev.add_argument("--jobs", type=int, default=3)
+    ev.add_argument("--only", nargs="*", help="task names to run (default: all)")
+    ev.add_argument("--out", default="docs/eval", help="folder for results.json and README.md")
     ev.set_defaults(handler=_eval)
 
     argv = sys.argv[1:] if argv is None else argv

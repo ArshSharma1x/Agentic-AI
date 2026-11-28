@@ -34,24 +34,15 @@ class AgentSpec:
 
 @dataclass(frozen=True)
 class Ticket:
+    """A request, as typed by the developer and read by triage. Nothing is fetched from a tracker."""
+
     id: str
     title: str
     type: str
     description: str
     labels: tuple[str, ...]
     repos: tuple[str, ...]
-    sandbox: str
-    linked_docs: tuple[str, ...] = ()
     acceptance_criteria: tuple[str, ...] = ()
-
-    @classmethod
-    def from_dict(cls, raw: dict) -> "Ticket":
-        return cls(
-            id=raw["id"], title=raw["title"], type=raw["type"], description=raw["description"],
-            labels=tuple(raw.get("labels", ())), repos=tuple(raw.get("repos", ())),
-            sandbox=raw["sandbox"], linked_docs=tuple(raw.get("linked_docs", ())),
-            acceptance_criteria=tuple(raw.get("acceptance_criteria", ())),
-        )
 
 
 @dataclass

@@ -7,7 +7,7 @@ import textwrap
 
 from squad.authors import ClaudeCodeAuthor
 from squad.orchestrator import Match
-from squad.scripted import ScriptedLLM
+from squad.scripted import ScriptedLLM, demo
 
 FAKE = textwrap.dedent('''\
     import json, sys, pathlib
@@ -41,7 +41,7 @@ def fake_claude(tmp_path, bodies):
 def test_claude_code_writes_the_gate_judges_and_the_retry_resumes_the_same_session(tmp_path):
     binary, log = fake_claude(tmp_path, [BAD, GOOD])
     author = ClaudeCodeAuthor("claude-sonnet-5-5", binary=binary)
-    match = Match("BUG-101", llm=ScriptedLLM(), autonomy="full", runs_dir=tmp_path / "runs", author=author)
+    match = Match(**demo("BUG-101"), llm=ScriptedLLM(), autonomy="full", runs_dir=tmp_path / "runs", author=author)
     result = asyncio.run(match.run())
     assert result.success and result.attempts == 2 and result.verdict == "PASS" and result.commit
     calls = [json.loads(l) for l in log.read_text().splitlines()]

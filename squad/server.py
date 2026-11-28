@@ -59,8 +59,8 @@ class RunState:
             plan = await triage_with_model(prompt, project.name, llm, files=overview(project.path))
             self.push({"type": "triage", "kind": plan.kind, "agents": plan.draft.names})
             match = Match(
-                plan.ticket.id, llm=llm, autonomy=autonomy, approve=self.approve, listeners=[self.push],
-                runs_dir=runs_dir, ticket=plan.ticket, project=project.path, squad_draft=plan.draft, author=author,
+                plan.ticket, llm=llm, autonomy=autonomy, approve=self.approve, listeners=[self.push],
+                runs_dir=runs_dir, project=project.path, squad_draft=plan.draft, author=author,
             )
             await match.run()
         except Exception as err:  # shown in the HUD instead of dying silently inside a background task

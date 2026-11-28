@@ -134,9 +134,9 @@ class Session:
         if self.turns:
             ticket = dataclasses.replace(ticket, description=f"{ticket.description}\n\nContext from earlier in this session:\n{self._context()}")
         match = Match(
-            ticket.id, llm=self.llm, autonomy=self.autonomy, approve=self.ask, runs_dir=self.runs_dir,
+            ticket, llm=self.llm, autonomy=self.autonomy, approve=self.ask, runs_dir=self.runs_dir,
             listeners=[lambda e: (line := render(e)) and self.out(line)],
-            ticket=ticket, project=self.source, squad_draft=plan.draft, workspace=self.workspace, author=self.author,
+            project=self.source, squad_draft=plan.draft, workspace=self.workspace, author=self.author,
         )
         result = await match.run()
         self.tokens += result.stats["input_tokens"] + result.stats["output_tokens"]
