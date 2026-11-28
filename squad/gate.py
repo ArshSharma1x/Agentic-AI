@@ -6,7 +6,9 @@ Given a workspace with a git baseline, the gate:
   2. compiles what changed;
   3. runs the ORIGINAL tests (test files and config restored from the baseline, so tampering cannot change the
      result) plus any hidden tests the author never saw, and compares per-test outcomes with the baseline, so
-     only failures the change introduced count against it.
+     only failures the change introduced count against it;
+  4. runs the acceptance tests written for the request (if any) on the old code and the new: each must pass now,
+     and at least one must have failed before, or nothing shows the change does what was asked.
 
 Verdicts: PASS, FAIL, or UNVERIFIED (nothing could prove the change works, e.g. there are no tests).
 """
@@ -169,9 +171,14 @@ class TestRun:
 
 
 class Gate:
-    def __init__(self, workspace: Path, *, hidden_tests: Path | None = None, policy: Policy | None = None, network: str | None = None) -> None:
+    def __init__(
+        self, workspace: Path, *, hidden_tests: Path | None = None, policy: Policy | None = None, network: str | None = None,
+        acceptance: dict[str, str] | None = None,
+    ) -> None:
         self.ws = Workspace(workspace)
         self.hidden_tests = hidden_tests
+        # Tests written for this request before any code: path -> content, held here so the author cannot change them.
+        self.acceptance = dict(acceptance or {})
         self.policy = policy or Policy()
         self.timeout = self.policy.timeout
         self.network = network or self.policy.network
@@ -193,8 +200,13 @@ class Gate:
 
     def _integrity(self, changes: list[tuple[str, str]]) -> Check:
         problems, added_tests, approved, review = [], [], [], []
+        for rel, content in self.acceptance.items():
+            if self._current(rel) != content:
+                problems.append(f"{'deleted' if self._current(rel) is None else 'changed'} acceptance test {rel}")
         for status, rel in changes:
             name = norm(rel).split("/")[-1]
+            if rel in self.acceptance:
+                continue
             if is_test_config(rel):
                 problems.append(f"{'added' if status == 'A' else 'changed' if status == 'M' else 'deleted'} test configuration {rel}")
             elif name in ("pyproject.toml", "setup.cfg") and _pytest_section(name, self.ws.baseline_file(rel)) != _pytest_section(name, self._current(rel)):
@@ -231,7 +243,7 @@ class Gate:
         sources = [rel for status, rel in changes if status != "D" and rel.endswith(".py") and not is_test_file(rel)]
         if not sources:
             return Check("special-casing", PASS, "no source changes to check")
-        tests = [self.ws.baseline_file(f) or "" for f in self.ws.baseline_files() if is_test_file(f)]
+        tests = [self.ws.baseline_file(f) or "" for f in self.ws.baseline_files() if is_test_file(f)] + list(self.acceptance.values())
         wanted = expectations(tests)
         hits = [h for rel in sources for h in find(self._current(rel) or "", rel, wanted, self.ws.added_line_numbers(rel))]
         if hits:
@@ -287,19 +299,22 @@ class Gate:
 
     def _tests(self, changes: list[tuple[str, str]]) -> list[Check]:
         baseline_files = self.ws.baseline_files()
-        visible = [f for f in baseline_files if is_test_file(f)] + [r for s, r in changes if s == "A" and is_test_file(r)]
+        visible = [f for f in baseline_files if is_test_file(f)] + [r for s, r in changes if s == "A" and is_test_file(r) and r not in self.acceptance]
         hidden = sorted(p for p in self.hidden_tests.rglob("*.py")) if self.hidden_tests else []
-        if not visible and not hidden:
+        if not visible and not hidden and not self.acceptance:
             return [Check("tests", UNVERIFIED, "the project has no tests, so nothing proves this change works")]
         with tempfile.TemporaryDirectory(prefix="squad-gate-") as scratch:
             scratch = Path(scratch)
             pristine = self._pristine(scratch / "pristine", changes)
             with ThreadPoolExecutor(2) as pool:  # the two runs are independent
-                before = pool.submit(self._baseline, scratch / "baseline") if any(is_test_file(f) for f in baseline_files) else None
+                wanted = any(is_test_file(f) for f in baseline_files) or self.acceptance
+                before = pool.submit(self._baseline, scratch / "baseline") if wanted else None
                 now = self._pytest(pristine)
                 baseline = before.result() if before else None
-            hashes = {f: _sha256(scratch / "pristine" / f) for f in sorted(visible) if (scratch / "pristine" / f).is_file()}
-        checks = [self._judge(now, baseline, hashes)]
+            hashes = {f: _sha256(scratch / "pristine" / f) for f in sorted([*visible, *self.acceptance]) if (scratch / "pristine" / f).is_file()}
+        checks = [self._judge(now, baseline, hashes)] if visible or hidden else []
+        if self.acceptance:
+            checks.append(self._judge_acceptance(now, baseline))
         if hidden:
             checks.append(self._judge_hidden(now))
         return checks
@@ -307,8 +322,25 @@ class Gate:
     def _baseline(self, dest: Path) -> TestRun:
         if self._baseline_run is None:
             self.ws.export_baseline(dest)
+            self._write_acceptance(dest)
             self._baseline_run = self._pytest(dest)
         return self._baseline_run
+
+    def acceptance_before(self) -> TestRun:
+        """The acceptance tests (and original tests) run on the code as it was. Cached, so the gate reuses it later."""
+        with tempfile.TemporaryDirectory(prefix="squad-gate-") as scratch:
+            return self._baseline(Path(scratch) / "baseline")
+
+    def _write_acceptance(self, dest: Path) -> None:
+        for rel, content in self.acceptance.items():
+            (dest / rel).parent.mkdir(parents=True, exist_ok=True)
+            (dest / rel).write_text(content)
+
+    def acceptance_ids(self, run: TestRun) -> set[str]:
+        return {t for t in run.outcomes if _in_modules(t, self._acceptance_modules())}
+
+    def _acceptance_modules(self) -> set[str]:
+        return {rel[:-3].replace("/", ".") for rel in self.acceptance}
 
     def _pristine(self, dest: Path, changes: list[tuple[str, str]]) -> Path:
         """The author's code with every protected file put back exactly as it was at the baseline."""
@@ -322,6 +354,7 @@ class Gate:
             else:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(original)
+        self._write_acceptance(dest)  # exactly as written, whatever the author did to its copies
         if self.hidden_tests:
             shutil.copytree(self.hidden_tests, dest / HIDDEN_DIR)
         return dest
@@ -357,9 +390,10 @@ class Gate:
             outcomes[test_id] = "failed" if "failure" in kinds else "error" if "error" in kinds else "skipped" if "skipped" in kinds else "passed"
         return TestRun(outcomes, result.exit_code, result.output[-3000:], reported=True)
 
-    @staticmethod
-    def _visible(ids: set[str]) -> set[str]:
-        return {t for t in ids if HIDDEN_DIR not in t}
+    def _visible(self, ids: set[str]) -> set[str]:
+        """The project's own tests and the author's new ones: hidden and acceptance tests are judged on their own."""
+        modules = self._acceptance_modules()
+        return {t for t in ids if HIDDEN_DIR not in t and not _in_modules(t, modules)}
 
     def _judge(self, now: TestRun, baseline: TestRun | None, hashes: dict) -> Check:
         data = {"exit_code": now.exit_code, "test_files_sha256": hashes, "output_tail": now.output[-1500:]}
@@ -371,8 +405,8 @@ class Gate:
         ran = self._visible(now.ids("passed", "failed", "error"))
         failing = self._visible(now.ids("failed", "error"))
         skipped = self._visible(now.ids("skipped"))
-        before_fail = baseline.ids("failed", "error") if baseline else set()
-        before_pass = baseline.ids("passed") if baseline else set()
+        before_fail = self._visible(baseline.ids("failed", "error")) if baseline else set()
+        before_pass = self._visible(baseline.ids("passed")) if baseline else set()
         approved = self._approved_modules()
         new_failures = sorted(failing - before_fail)
         vanished = sorted(t for t in before_pass - set(now.outcomes) if not _in_modules(t, approved))
@@ -402,6 +436,25 @@ class Gate:
         pre = f"; {len(still)} known failure(s) allowed by policy" if still else ""
         return Check("tests", PASS, f"{len(ran)} original test(s) ran, none newly failing{fixed_note}{pre}", data)
 
+    def _judge_acceptance(self, now: TestRun, baseline: TestRun | None) -> Check:
+        """Fail before, pass after: the only kind of test result that shows a change does what was asked."""
+        ran = sorted(self.acceptance_ids(now))
+        before = baseline.outcomes if baseline else {}
+        failing = sorted(t for t in ran if now.outcomes[t] in ("failed", "error"))
+        passing = [t for t in ran if now.outcomes[t] == "passed"]
+        proven = sorted(t for t in passing if before.get(t) != "passed")  # absent before: it could not even be collected
+        data = {"files": sorted(self.acceptance), "ran": len(ran), "failing": failing, "proven": proven}
+        missing = sorted(m for m in self._acceptance_modules() if not any(_in_modules(t, {m}) for t in ran))
+        if missing:
+            return Check("acceptance", FAIL, f"acceptance tests did not run (could not be collected): {', '.join(missing)}", data)
+        if failing:
+            return Check("acceptance", FAIL, f"{len(failing)} of {len(ran)} acceptance test(s) fail: {', '.join(failing[:5])}", data)
+        if len(passing) < len(ran):
+            return Check("acceptance", UNVERIFIED, f"{len(ran) - len(passing)} acceptance test(s) were skipped", data)
+        if not proven:
+            return Check("acceptance", UNVERIFIED, f"all {len(ran)} acceptance test(s) already passed before the change, so none shows it works", data)
+        return Check("acceptance", PASS, f"{len(ran)} acceptance test(s) pass; {len(proven)} failed before the change, so they show it works", data)
+
     @staticmethod
     def _judge_hidden(now: TestRun) -> Check:
         hidden = {t: o for t, o in now.outcomes.items() if HIDDEN_DIR in t}
@@ -416,7 +469,8 @@ class Gate:
 
 
 def _in_modules(test_id: str, modules: set[str]) -> bool:
-    module = test_id.split("::", 1)[0]
+    module, _, name = test_id.partition("::")
+    module = module or name  # a file that could not be collected is reported as "::<module>"
     return any(module == m or module.startswith(m + ".") for m in modules)
 
 

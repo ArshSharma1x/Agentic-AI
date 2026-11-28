@@ -21,17 +21,18 @@ The squad keeps its Valorant names, but each one is a real job, not a persona:
 
 | Agent | Job | How |
 |---|---|---|
+| **RIVET** (Sentinel) | The test writer | Turns the request into acceptance tests before any code exists, reading but never writing. Its tests must fail on the old code; the author must make them pass and cannot change them |
 | **FORGE** (Duelist) | The author. Writes the change. | Pluggable: our built-in agent, or Claude Code, Codex, any agent that leaves a diff |
 | **WARDEN** (Sentinel) | The deterministic gate | Runs the *original* tests (plus hidden ones the author never saw) in a sandbox; detects tampering; compile and lint checks; verdict PASS, FAIL or UNVERIFIED |
 | **AEGIS** (Sentinel) | The independent reviewer | A fresh-context model with no write access that sees only the diff and the evidence. It can add findings; it can never overturn a red gate |
 | **RADAR** (Initiator) | Read-only explorer | Gathers cited context from the code and any MCP sources you connect (read-only tools only). Its notes are marked untrusted, never "rules" |
 
-The dispatcher still sizes the squad per request, and policy rules still override the model ("model proposes, policy disposes"): nothing ships without WARDEN, and sensitive paths always get AEGIS.
+The dispatcher still sizes the squad per request, and policy rules still override the model ("model proposes, policy disposes"): nothing ships without WARDEN, every change gets RIVET's tests first, and sensitive paths always get AEGIS.
 
 ## Principles
 
 1. **Facts over opinions.** A gate result is an exit code, a test count and a hash, not a model's `passed: true`.
-2. **The author never grades itself.** Separation of duties: the agent that wrote the code cannot change the tests that judge it, and the reviewer cannot write code.
+2. **The author never grades itself.** Separation of duties: the tests are written before the code by an agent that cannot write code, the agent that wrote the code cannot change the tests that judge it, and the reviewer cannot write code.
 3. **Least privilege by construction.** No single role holds untrusted input, secrets and a network connection at once.
 4. **Evidence travels with the change.** Each verified change carries a record of what ran, on which inputs, with which result, that someone else can check.
 5. **Say only what the code backs.** Every claim in this repo should be reproducible by a test or a command.

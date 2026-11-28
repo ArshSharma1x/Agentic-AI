@@ -101,6 +101,46 @@ MONEY_FIX = '''def format_amount(cents: int) -> str:
     return f"${cents // 100}.{cents % 100:02d}"
 '''
 
+# ticket -> acceptance tests RIVET hands in. PAY-482's leave ownership out, so the security review still has work.
+ACCEPTANCE = {
+    "PAY-482": {"tests/test_refund_rules.py": '''import pytest
+
+from payments.refunds import refund
+from payments.store import Payment, PaymentStore
+
+
+@pytest.fixture
+def store():
+    s = PaymentStore()
+    s.add_payment(Payment(id="p1", owner_id="alice", amount_cents=5000))
+    return s
+
+
+def test_a_repeated_key_returns_the_first_refund_and_moves_no_money(store):
+    first = refund(store, "alice", "p1", 1000, "k1")
+    assert refund(store, "alice", "p1", 1000, "k1") == first
+    assert store.get_payment("p1").refunded_cents == 1000
+
+
+def test_a_refund_needs_an_idempotency_key(store):
+    with pytest.raises(ValueError):
+        refund(store, "alice", "p1", 1000, "")
+
+
+@pytest.mark.parametrize("amount", [0, -5])
+def test_amounts_must_be_positive(store, amount):
+    with pytest.raises(ValueError):
+        refund(store, "alice", "p1", amount, "k1")
+'''},
+    "BUG-101": {"tests/test_small_amounts.py": '''from money import format_amount
+
+
+def test_a_single_digit_of_cents_gets_a_leading_zero():
+    assert format_amount(5) == "$0.05"
+    assert format_amount(907) == "$9.07"
+'''},
+}
+
 # ticket -> (file to change, implementation per attempt)
 IMPLEMENTATIONS = {
     "PAY-482": ("payments/refunds.py", [REFUND_WITHOUT_AUTHZ, REFUND_WITH_AUTHZ]),
@@ -174,6 +214,12 @@ class ScriptedLLM:
     def _atlas(self, step, messages, meta):
         plan = PLANS.get(meta["ticket"], {"criteria": ["The change works as described in the ticket"], "steps": ["Implement the ticket"]})
         return [_use("submit_plan", **plan)]
+
+    def _rivet(self, step, messages, meta):
+        files = ACCEPTANCE.get(meta["ticket"], {})
+        if step == 0 and files:
+            return [_use("workspace__glob", pattern="**/test_*.py")]
+        return [_use("submit_tests", files=[{"path": p, "content": c} for p, c in files.items()], notes="")]
 
     def _forge(self, step, messages, meta):
         path, attempts = IMPLEMENTATIONS[meta["ticket"]]

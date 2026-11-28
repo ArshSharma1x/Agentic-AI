@@ -9,7 +9,7 @@ def load(ticket_id: str) -> Ticket:
 
 def test_payments_feature_gets_the_full_squad():
     result = draft(load("PAY-482"))
-    assert result.names == ["RADAR", "ATLAS", "FORGE", "WARDEN", "AEGIS"]
+    assert result.names == ["RADAR", "ATLAS", "RIVET", "FORGE", "WARDEN", "AEGIS"]
     reasons = {p.agent: p.reason for p in result.picks}
     assert "no acceptance criteria" in reasons["ATLAS"]
     assert "payments" in reasons["AEGIS"]
@@ -17,7 +17,7 @@ def test_payments_feature_gets_the_full_squad():
 
 def test_small_bug_gets_a_minimal_squad():
     result = draft(load("BUG-101"))
-    assert result.names == ["RADAR", "FORGE", "WARDEN"]
+    assert result.names == ["RADAR", "RIVET", "FORGE", "WARDEN"]
     assert {p.agent for p in result.skipped} == {"ATLAS", "AEGIS"}
 
 

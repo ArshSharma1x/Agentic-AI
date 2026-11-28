@@ -26,6 +26,7 @@ class Draft:
 def draft(ticket: Ticket) -> Draft:
     picks: list[Pick] = [
         Pick("RADAR", "every match starts with intel"),
+        Pick("RIVET", "writes acceptance tests from the request before any code, so the gate can check it does what was asked"),
         Pick("FORGE", "someone has to write the code"),
         Pick("WARDEN", "nothing ships without a QA gate"),
     ]

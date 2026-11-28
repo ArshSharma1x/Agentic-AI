@@ -25,7 +25,7 @@ LABEL_WORDS = {
     "security": r"\b(security|secure|vulnerab\w*)\b",
 }
 GREETING = re.compile(r"^(hi|hello|hey|yo|thanks|thank you|thx|cheers|good (morning|evening|afternoon))\b[\s!.,]*$", re.I)
-ORDER = ["RADAR", "ATLAS", "FORGE", "WARDEN", "AEGIS"]
+ORDER = ["RADAR", "ATLAS", "RIVET", "FORGE", "WARDEN", "AEGIS"]
 
 
 @dataclass(frozen=True)
@@ -133,7 +133,7 @@ DISPATCH = AgentSpec(
     system=(
         "You are DISPATCH. You read a request about a software project and pick the smallest squad that can do it. "
         "RADAR answers questions and gathers context (read-only). ATLAS writes plans and acceptance criteria. "
-        "FORGE writes and changes code. WARDEN runs the tests and checks the work meets the criteria. AEGIS reviews "
+        "RIVET writes acceptance tests for a code change before the code is written. FORGE writes and changes code. WARDEN runs the tests and checks the work meets the criteria. AEGIS reviews "
         "for security problems. A question needs RADAR alone. A security audit needs AEGIS. Only code changes need "
         "FORGE. Do not add agents the job does not need. A greeting, thanks, or a general question that does not depend on "
         "the project's files needs no agents: use kind chat with an empty agents list. Call submit_triage once."
@@ -145,7 +145,7 @@ CHAT = AgentSpec(
     name="SQUAD", role=Role.CONTROLLER, model=FAST_MODEL, abilities=(), deliverable="",
     system=(
         "You are the front desk of a small squad of software agents (RADAR answers questions about the code, ATLAS plans, "
-        "FORGE writes code, WARDEN runs tests, AEGIS reviews security). Reply briefly and plainly. For anything that needs "
+        "RIVET writes the tests first, FORGE writes code, WARDEN runs tests, AEGIS reviews security). Reply briefly and plainly. For anything that needs "
         "the project's files or changes to them, tell the user to ask for it and the right agents will be sent in."
     ),
 )
@@ -180,9 +180,11 @@ async def triage_with_model(
     if not chosen:
         return fallback
     ticket = _ticket(text, project, fallback.ticket.id, kind)
-    # Rules that hold whatever the model says: nothing ships without QA, and sensitive code gets a security gate.
+    # Rules that hold whatever the model says: nothing ships without QA and tests written first, and sensitive code gets a security gate.
     if "FORGE" in chosen and "WARDEN" not in chosen:
         chosen["WARDEN"] = "rule: nothing ships without a QA gate"
+    if "FORGE" in chosen and "RIVET" not in chosen:
+        chosen["RIVET"] = "rule: every change gets acceptance tests written before the code"
     sensitive = SENSITIVE_LABELS & set(ticket.labels)
     if "FORGE" in chosen and sensitive and "AEGIS" not in chosen:
         chosen["AEGIS"] = f"rule: the request touches {', '.join(sorted(sensitive))}, so it gets a security gate"
