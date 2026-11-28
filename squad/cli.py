@@ -5,14 +5,12 @@ import sys
 from pathlib import Path
 
 from .llm import describe, llm_from_config, no_model_message
-from .mcp_host import ToolCallError
 from .config import ConfigError, config_path, load_config
 from .projects import discover, overview
 from .repl import Session, ask_yes_no as _ask, run_repl
 from .triage import triage_with_model
 from .orchestrator import AUTONOMY_LEVELS, Match
 from .render import render
-from .scripted import ScriptedLLM
 from .trace import Trace
 from .ui import write_replay
 
@@ -21,35 +19,6 @@ def _print_event(event: dict) -> None:
     line = render(event)
     if line:
         print(line, flush=True)
-
-
-def _pick_llm(choice: str):
-    """For the dev tools (`run`, `eval`): the scripted model unless a key is configured and asked for."""
-    llm = llm_from_config() if choice != "scripted" else None
-    if choice == "anthropic" and llm is None:
-        sys.exit(no_model_message())
-    if llm:
-        return llm
-    if choice == "auto" and not _pick_llm.warned:
-        _pick_llm.warned = True
-        print("No API key configured: using the scripted model (real tools, canned decisions).")
-    return ScriptedLLM()
-
-
-_pick_llm.warned = False
-
-
-def _run(args) -> int:
-    match = Match(
-        args.ticket, llm=_pick_llm(args.llm), autonomy=args.autonomy, approve=_ask,
-        max_retries=args.max_retries, listeners=[_print_event],
-    )
-    try:
-        result = asyncio.run(match.run())
-    except ToolCallError as err:
-        sys.exit(f"could not start the match: {err}")
-    print(f"{result.trace_path}")
-    return 0 if result.success else 1
 
 
 def _author():
@@ -81,8 +50,8 @@ def _ask_cmd(args) -> int:
         sys.exit(no_model_message())
     plan = asyncio.run(triage_with_model(args.prompt, name, llm, files=overview(projects[name].path)))
     match = Match(
-        plan.ticket.id, llm=llm, autonomy=args.autonomy, approve=_ask, listeners=[_print_event],
-        ticket=plan.ticket, project=projects[name].path, squad_draft=plan.draft, author=_author(),
+        plan.ticket, llm=llm, autonomy=args.autonomy, approve=_ask, listeners=[_print_event],
+        project=projects[name].path, squad_draft=plan.draft, author=_author(),
     )
     result = asyncio.run(match.run())
     print(result.trace_path)
@@ -191,15 +160,8 @@ def _eval(args) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="squad", description="Run a squad of agents on a ticket.")
+    parser = argparse.ArgumentParser(prog="squad", description="A squad that writes code and verifies it.")
     sub = parser.add_subparsers(dest="command")
-
-    run = sub.add_parser("run", help="dev tool: play a match on a bundled demo ticket (scripted model by default)")
-    run.add_argument("ticket", help="ticket id, e.g. PAY-482")
-    run.add_argument("--llm", choices=("auto", "scripted", "anthropic"), default="scripted")
-    run.add_argument("--autonomy", choices=AUTONOMY_LEVELS, default="semi")
-    run.add_argument("--max-retries", type=int, default=2)
-    run.set_defaults(handler=_run)
 
     replay = sub.add_parser("replay", help="replay a saved match trace")
     replay.add_argument("trace", help="path to a trace.jsonl file")

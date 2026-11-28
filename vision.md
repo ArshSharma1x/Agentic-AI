@@ -24,7 +24,7 @@ The squad keeps its Valorant names, but each one is a real job, not a persona:
 | **FORGE** (Duelist) | The author. Writes the change. | Pluggable: our built-in agent, or Claude Code, Codex, any agent that leaves a diff |
 | **WARDEN** (Sentinel) | The deterministic gate | Runs the *original* tests (plus hidden ones the author never saw) in a sandbox; detects tampering; compile and lint checks; verdict PASS, FAIL or UNVERIFIED |
 | **AEGIS** (Sentinel) | The independent reviewer | A fresh-context model with no write access that sees only the diff and the evidence. It can add findings; it can never overturn a red gate |
-| **RADAR** (Initiator) | Read-only explorer | Gathers cited context. Its notes are marked untrusted, never "rules" |
+| **RADAR** (Initiator) | Read-only explorer | Gathers cited context from the code and any MCP sources you connect (read-only tools only). Its notes are marked untrusted, never "rules" |
 
 The dispatcher still sizes the squad per request, and policy rules still override the model ("model proposes, policy disposes"): nothing ships without WARDEN, and sensitive paths always get AEGIS.
 

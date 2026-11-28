@@ -68,7 +68,7 @@ The author (FORGE) makes the change in a copy of your project. If Claude Code is
 
 The verdict is **PASS**, **FAIL**, or **UNVERIFIED** (for example, the project has no tests). Nothing is committed on UNVERIFIED unless you accept it. AEGIS, an independent model reviewer, can add findings on top, but no model can turn a red gate green. Model-written code runs in an OS sandbox (Seatbelt on macOS, bubblewrap on Linux): no network, no reading your home directory, no writing outside the working copy, and an allow-listed environment with no API keys, tokens or SSH agent. Git runs with hooks and `fsmonitor` disabled. Where no sandbox is available the evidence says `sandbox: none` rather than pretending. Each defence has an adversarial test (`tests/test_gate.py`, `tests/test_sandbox.py`), and CI runs them against the real Linux sandbox.
 
-Least privilege by construction: RADAR reads untrusted tickets and docs but can write nothing and reach nothing; its notes reach FORGE marked as untrusted data, never as instructions. FORGE can write code, but the code it runs has no network and no secrets. No role holds untrusted input, secrets and a way out at the same time (the "lethal trifecta" behind the 2026 CI-secret thefts).
+Least privilege by construction: RADAR reads the code and any sources you connect, through read-only tools only, and can write nothing; its notes reach FORGE marked as untrusted data, never as instructions. (A read-only tool still sends its arguments to that service, so connect only services you trust with what is in your project.) FORGE can write code, but the code it runs has no network and no secrets. No role holds untrusted input, secrets and a way out at the same time (the "lethal trifecta" behind the 2026 CI-secret thefts).
 
 The dispatcher sizes the squad per request (a question gets RADAR alone; a change gets FORGE, the gate, and AEGIS when payments, auth or PII are involved), and every pick is logged with its reason. Each run writes a `trace.jsonl`.
 
@@ -108,17 +108,27 @@ The squad works on a copy of your folder and only `/apply` writes back to it. Co
 
 Every agent is a model call, so a model is required: your Claude Code login, or an API key (`squad.config.json` or the `ANTHROPIC_API_KEY` environment variable). With a key the squad uses the API; without one it uses Claude Code. Set `"provider": "api"` or `"claude-code"` in `squad.config.json` (or `SQUAD_PROVIDER`) to force one. Through Claude Code each step is a separate `claude -p` run, so it is a few seconds slower per step and counts against your subscription's usage limits. `python -m squad start --web` opens the browser version of the same thing.
 
-`squad.config.json` can also list MCP servers under `mcpServers` (same shape as `.mcp.json`). They default to the bundled Jira, Confluence and workspace stand-ins; point a name at a real MCP server command to swap it. Relative commands are resolved from the config file's folder.
+### Connect your own sources (MCP)
+
+Nothing is connected by default. To let the squad read an issue tracker, your docs or any other service, add its MCP server to `squad.config.json` under `mcpServers` (same shape as `.mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "github": { "command": "github-mcp-server", "args": ["stdio"], "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "..." } },
+    "docs":   { "command": "my-docs-mcp", "tools": ["search", "get_page"] }
+  }
+}
+```
+
+Then just mention it in a request ("fix issue 42"). Only RADAR, the read-only explorer, gets these tools, and only the ones the server marks read-only (MCP's `readOnlyHint`); a `tools` list picks a server's tools yourself instead. Everything RADAR reads reaches FORGE marked as untrusted. A server that fails to start is reported and skipped, and the run goes on without it. Relative commands are resolved from the config file's folder. A project's own `.mcp.json` is not read: a cloned repo would get to start programs on your machine.
 
 Limits to know: tests run with `pytest` using the squad's own Python, so a project whose tests need their own installed dependencies will fail QA; other test runners (npm, JUnit, go test) are not supported yet, and a project with no pytest tests simply skips the test step.
 
 ## Other commands
 
-`run` is a dev tool that uses a scripted model and the bundled demo tickets, so it works with no key.
-
 ```
 python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
-.venv/bin/python -m squad run PAY-482 --autonomy full
 .venv/bin/python -m squad ask "What does this project do?"   # terminal version of the app (needs a model: Claude Code login or API key)
 .venv/bin/python -m squad replay <path-to-trace.jsonl>
 .venv/bin/python -m squad eval --seeds 3   # the live eval in docs/eval (needs Claude Code)
@@ -126,4 +136,4 @@ python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
 .venv/bin/pytest
 ```
 
-The scripted model uses real MCP tools with canned decisions, so it proves the machinery and not model quality. Use `--autonomy manual|semi|full` to control approval gates.
+`--demo` adds two small bundled projects (`sandbox/`) to try the squad on. The test suite plays them with a scripted model that uses the real tools with canned decisions, so the tests prove the machinery, not model quality.

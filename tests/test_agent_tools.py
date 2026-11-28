@@ -43,7 +43,7 @@ def test_grep_and_glob_find_code(ws):
 
 def test_a_cut_off_reply_runs_none_of_its_tool_calls(tmp_path):
     from squad.orchestrator import Match
-    from squad.scripted import ScriptedLLM, _use
+    from squad.scripted import ScriptedLLM, _use, demo
 
     class CutOff(ScriptedLLM):
         cut = True
@@ -54,7 +54,7 @@ def test_a_cut_off_reply_runs_none_of_its_tool_calls(tmp_path):
                 return LLMResponse([_use("workspace__write_file", path="money.py", content="def format_amount(c")], stop_reason="max_tokens")
             return await super().complete(agent=agent, messages=messages, tools=tools, meta=meta)
 
-    result = asyncio.run(Match("BUG-101", llm=CutOff(), autonomy="full", runs_dir=tmp_path).run())
+    result = asyncio.run(Match(**demo("BUG-101"), llm=CutOff(), autonomy="full", runs_dir=tmp_path).run())
     assert result.success and result.verdict == "PASS"  # the half-written file was never written
 
 

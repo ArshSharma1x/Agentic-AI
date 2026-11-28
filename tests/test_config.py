@@ -45,15 +45,28 @@ def test_the_committed_example_is_valid_and_has_no_usable_key(monkeypatch):
 
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     config = load_config(ROOT / "squad.config.example.json")
-    assert config.api_key is None and config.mcp_servers == {}  # built-in servers are the default
+    assert config.api_key is None and config.mcp_servers == {}  # no servers of your own unless you add them
 
 
 def test_relative_server_commands_resolve_against_the_config_file(tmp_path, monkeypatch):
-    from squad.orchestrator import server_params
+    from squad.orchestrator import your_servers
 
     cfg = tmp_path / "squad.config.json"
-    cfg.write_text('{"mcpServers": {"jira": {"command": ".venv/bin/python", "args": ["-m", "x"]}, "workspace": {"command": "python3"}}}')
+    cfg.write_text('{"mcpServers": {"github": {"command": ".venv/bin/python", "args": ["-m", "x"]}, "docs": {"command": "python3", "tools": ["search"]}}}')
     monkeypatch.setenv("SQUAD_CONFIG", str(cfg))
     monkeypatch.chdir(tmp_path.parent)
-    assert server_params("jira").command == str(tmp_path / ".venv/bin/python")
-    assert server_params("workspace").command == "python3"  # a bare command still comes from PATH
+    servers = your_servers()
+    assert servers["github"][0].command == str(tmp_path / ".venv/bin/python") and servers["github"][1] is None
+    assert servers["docs"][0].command == "python3" and servers["docs"][1] == ["search"]  # a bare command comes from PATH
+
+
+def test_the_old_templates_bundled_servers_are_ignored(tmp_path):
+    old = {n: {"command": ".venv/bin/python", "args": ["-m", f"squad.servers.{n}"]} for n in ("jira", "confluence", "workspace")}
+    assert load_config(write(tmp_path, {"mcpServers": {**old, "docs": {"command": "docs-mcp"}}})).mcp_servers == {"docs": {"command": "docs-mcp"}}
+
+
+def test_the_squads_own_server_cannot_be_replaced_and_tool_lists_are_checked(tmp_path):
+    with pytest.raises(ConfigError, match="reserved"):
+        load_config(write(tmp_path, {"mcpServers": {"workspace": {"command": "python3"}}}))
+    with pytest.raises(ConfigError, match="tools must be a list"):
+        load_config(write(tmp_path, {"mcpServers": {"docs": {"command": "python3", "tools": "search"}}}))

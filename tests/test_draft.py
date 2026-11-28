@@ -1,12 +1,10 @@
-import json
-
 from squad.draft import draft
 from squad.models import Ticket
-from squad.paths import DATA_DIR
+from squad.scripted import TICKETS
 
 
 def load(ticket_id: str) -> Ticket:
-    return Ticket.from_dict(json.loads((DATA_DIR / "tickets.json").read_text())[ticket_id])
+    return TICKETS[ticket_id]
 
 
 def test_payments_feature_gets_the_full_squad():

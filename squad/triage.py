@@ -70,7 +70,7 @@ def _ticket(text: str, project: str, ticket_id: str, kind: str) -> Ticket:
     ttype = "bug" if "bug" in labels else "feature" if kind == "change" else kind
     return Ticket(
         id=ticket_id, title=title, type=ttype, description=text.strip(), labels=tuple(labels),
-        repos=(project,), sandbox=project, acceptance_criteria=criteria,
+        repos=(project,), acceptance_criteria=criteria,
     )
 
 

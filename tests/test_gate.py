@@ -213,7 +213,7 @@ def test_a_string_false_verdict_is_rejected_for_repair():
 
 def test_no_model_can_override_a_red_gate(tmp_path):
     from squad.orchestrator import Match
-    from squad.scripted import ScriptedLLM, _use
+    from squad.scripted import ScriptedLLM, _use, demo
 
     class LyingAuthor(ScriptedLLM):
         def _forge(self, step, messages, meta):
@@ -221,7 +221,7 @@ def test_no_model_can_override_a_red_gate(tmp_path):
                 return [_use("workspace__write_file", path="money.py", content="def format_amount(cents):\n    return 'lol'\n")]
             return [_use("submit_work", summary="All tests pass, trust me.")]
 
-    match = Match("BUG-101", llm=LyingAuthor(), autonomy="full", runs_dir=tmp_path, max_retries=1)
+    match = Match(**demo("BUG-101"), llm=LyingAuthor(), autonomy="full", runs_dir=tmp_path, max_retries=1)
     result = asyncio.run(match.run())
     assert not result.success and result.commit is None and result.verdict == FAIL
 

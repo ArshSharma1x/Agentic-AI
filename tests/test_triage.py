@@ -38,7 +38,7 @@ def test_bullets_in_the_request_become_acceptance_criteria():
 
 def play(text, tmp_path, project="refunds_api", **kwargs):
     plan = triage(text, project, **kwargs)
-    match = Match(plan.ticket.id, llm=ScriptedLLM(), autonomy="full", runs_dir=tmp_path, ticket=plan.ticket,
+    match = Match(plan.ticket, llm=ScriptedLLM(), autonomy="full", runs_dir=tmp_path,
                   project=discover(demo=True)[project].path, squad_draft=plan.draft)
     return asyncio.run(match.run())
 

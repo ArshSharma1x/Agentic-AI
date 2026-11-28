@@ -9,7 +9,33 @@ import json
 import uuid
 
 from .llm import LLMResponse
-from .models import AgentSpec
+from .models import AgentSpec, Ticket
+from .paths import SANDBOX_DIR
+
+# The two requests the scripted model knows how to play, each on one of the bundled demo projects.
+TICKETS = {
+    "PAY-482": Ticket(
+        id="PAY-482", title="Add refund logic to the payments module", type="feature", labels=("payments", "security"),
+        repos=("refunds_api",), description=(
+            "Customers need to be refunded for payments. Implement refund(store, user_id, payment_id, amount_cents, "
+            "idempotency_key). Only the owner of a payment may refund it. Every request must carry an idempotency key, "
+            "and a key that was already used returns the original refund without moving money twice. Amounts are "
+            "positive integer cents; partial refunds are allowed but the total can never exceed what was paid. "
+            "Refunding an unknown payment is an error."
+        ),
+    ),
+    "BUG-101": Ticket(
+        id="BUG-101", title="Amounts under one dollar render without a leading zero", type="bug", labels=("bug",),
+        repos=("amount_format",), description="format_amount(5) returns '$0.5' instead of '$0.05'.",
+        acceptance_criteria=("format_amount(5) == '$0.05'", "format_amount(1999) == '$19.99'", "format_amount(0) == '$0.00'"),
+    ),
+}
+
+
+def demo(ticket_id: str) -> dict:
+    """Match arguments for a scripted demo: the request and the project it runs on."""
+    ticket = TICKETS[ticket_id]
+    return {"ticket": ticket, "project": SANDBOX_DIR / ticket.repos[0]}
 
 PLANS = {
     "PAY-482": {
@@ -122,38 +148,28 @@ class ScriptedLLM:
         """RADAR on a free-text request: really lists and reads the project, but cannot reason about it."""
         results = _results(messages)
         if step == 0:
-            return [_use("jira__get_ticket", ticket_id=meta["ticket"])]
-        if step == 1:
             return [_use("workspace__list_files")]
         listing = next((r for r in results if isinstance(r, str) and ".py" in r), "")
         files = listing.split()
         sources = [f for f in files if f.endswith(".py") and not f.startswith("tests/") and not f.endswith("__init__.py")][:4]
-        if step == 2:
+        if step == 1:
             return [_use("workspace__read_file", path=f) for f in sources]
         facts = [f"{f}: {len(files)} file(s) in the project" if i == 0 else f for i, f in enumerate(files[:12])]
         for text in (r for r in results if isinstance(r, str) and not r.startswith("{")):
             facts += [l.strip() for l in text.splitlines() if l.strip().startswith(("def ", "class ", '"""'))][:6]
-        ticket = _find(results, "description") or {"description": meta["ticket"]}
+        request = messages[0]["content"].split("\n", 1)[0].split(": ", 1)[-1]
         summary = (
             "Offline mode: I can list and read this project but cannot reason about it, so this is a map, not an answer to "
-            f"\"{ticket['description'][:120]}\". Set ANTHROPIC_API_KEY for a real answer."
+            f"\"{request[:120]}\". Set ANTHROPIC_API_KEY for a real answer."
         )
         return [_use("submit_intel", summary=summary, key_facts=facts)]
 
     def _radar(self, step, messages, meta):
         if meta["ticket"] not in IMPLEMENTATIONS:
             return self._explore(step, messages, meta)
-        results = _results(messages)
-        ticket = _find(results, "linked_docs")
-        if step == 0:
-            return [_use("jira__get_ticket", ticket_id=meta["ticket"])]
-        if step == 1 and ticket and ticket["linked_docs"]:
-            return [_use("confluence__get_doc", doc_id=d) for d in ticket["linked_docs"]]
-        facts = list(ticket["acceptance_criteria"]) if ticket else []
-        for doc in (r for r in results if isinstance(r, dict) and "body" in r):
-            facts += [line.split(". ", 1)[-1] for line in doc["body"].splitlines() if line.strip()]
-        summary = f"{ticket['title']}. {ticket['description']}" if ticket else meta["ticket"]
-        return [_use("submit_intel", summary=summary, key_facts=facts)]
+        ticket = TICKETS[meta["ticket"]]
+        facts = [*ticket.acceptance_criteria, *(f"{s}." for s in ticket.description.split(". ")[1:] if s)]
+        return [_use("submit_intel", summary=f"{ticket.title}. {ticket.description}", key_facts=facts)]
 
     def _atlas(self, step, messages, meta):
         plan = PLANS.get(meta["ticket"], {"criteria": ["The change works as described in the ticket"], "steps": ["Implement the ticket"]})
