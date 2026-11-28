@@ -48,6 +48,7 @@ require_tests = false         # true: untestable changes FAIL instead of UNVERIF
 allow_test_changes = false    # true: edits to existing tests are reported, and the edited tests run
 sensitive = ["payments/**"]   # changes here are UNVERIFIED until a human reviews them
 allow_preexisting_failures = false  # true: tests already failing before the change don't block it
+timeout = 180                 # seconds per test run; a change that makes the suite overrun FAILs
 ```
 
 The policy is read from the **base** commit, so a change cannot loosen the rules that judge it, and editing the file counts as tampering.
